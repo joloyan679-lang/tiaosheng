@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>跳绳计数</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#2f6fec">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+  :root{
+    --bg:#f6f7f9; --card:#ffffff; --ink:#1d2330; --muted:#6b7385; --line:#e3e6ec;
+    --accent:#2f6fec; --accent-soft:#e6eefd; --good:#1f9d55; --warn:#d9822b;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif}
+  .wrap{max-width:880px;margin:0 auto;padding:calc(20px + env(safe-area-inset-top)) 16px calc(40px + env(safe-area-inset-bottom))}
+  header{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+  h1{font-size:20px;margin:0;font-weight:650}
+  .modes{display:flex;gap:6px}
+  .modes button{border:1px solid var(--line);background:var(--card);color:var(--ink);
+    padding:7px 14px;border-radius:999px;font-size:14px;cursor:pointer}
+  .modes button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px}
+  .main{text-align:center;padding:26px 18px 22px;position:relative;overflow:hidden}
+  .count{font-size:min(34vw,220px);font-weight:750;line-height:1;font-variant-numeric:tabular-nums;
+    transition:color .12s}
+  .count.flash{color:var(--accent)}
+  .sub{display:flex;justify-content:center;gap:34px;margin-top:10px;color:var(--muted);font-size:15px}
+  .sub b{display:block;color:var(--ink);font-size:28px;font-variant-numeric:tabular-nums;font-weight:650}
+  .status{margin-top:10px;font-size:14px;color:var(--muted);min-height:20px}
+  .status.done{color:var(--good);font-weight:600}
+  .controls{display:flex;justify-content:center;gap:10px;margin-top:18px;flex-wrap:wrap}
+  .btn{border:none;border-radius:12px;padding:13px 30px;font-size:17px;font-weight:600;cursor:pointer}
+  .btn.primary{background:var(--accent);color:#fff}
+  .btn.ghost{background:var(--accent-soft);color:var(--accent)}
+  .btn:disabled{opacity:.45;cursor:default}
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}
+  @media(max-width:700px){.row{grid-template-columns:1fr}}
+  .card h2{font-size:14px;margin:0 0 10px;color:var(--muted);font-weight:600}
+  canvas{width:100%;display:block}
+  .meter{height:70px}
+  .chart{height:150px}
+  label.opt{display:flex;align-items:center;gap:10px;font-size:14px;margin:8px 0}
+  input[type=range]{flex:1}
+  .hint{font-size:12.5px;color:var(--muted);line-height:1.6}
+  table{width:100%;border-collapse:collapse;font-size:13.5px}
+  td,th{padding:6px 4px;border-bottom:1px solid var(--line);text-align:left}
+  th{color:var(--muted);font-weight:600}
+  td.n{text-align:right;font-variant-numeric:tabular-nums}
+  .link{background:none;border:none;color:var(--accent);cursor:pointer;font-size:13px;padding:0}
+  .err{color:#c0392b}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>跳绳计数</h1>
+    <div class="modes" id="modes">
+      <button data-sec="0" class="on">自由跳</button>
+      <button data-sec="30">30 秒</button>
+      <button data-sec="60">1 分钟</button>
+    </div>
+  </header>
+
+  <div class="card main">
+    <div class="count" id="count">0</div>
+    <div class="sub">
+      <div><b id="time">0:00</b>时间</div>
+      <div><b id="rate">–</b>当前 次/分</div>
+      <div><b id="avg">–</b>平均 次/分</div>
+    </div>
+    <div class="status" id="status">点「开始」，允许使用麦克风</div>
+    <div class="controls">
+      <button class="btn primary" id="startBtn">开始</button>
+      <button class="btn ghost" id="resetBtn">清零</button>
+    </div>
+  </div>
+
+  <div class="row">
+    <div class="card">
+      <h2>声音（蓝线=音量，灰线=计数门槛）</h2>
+      <canvas class="meter" id="meter"></canvas>
+      <label class="opt">麦克风
+        <select id="mic" style="flex:1;padding:4px;font-size:13px"><option value="">系统默认</option></select>
+      </label>
+      <div class="hint" id="micNow" style="margin:-4px 0 4px"></div>
+      <label class="opt">灵敏度
+        <input type="range" id="sens" min="6" max="30" step="1" value="14">
+        <span id="sensVal" style="width:56px;text-align:right"></span>
+      </label>
+      <label class="opt"><input type="checkbox" id="anti" checked> 防说话（说话声不计数；连续跳满 4 下才开始数）</label>
+      <div class="hint" id="diag" style="margin:-4px 0 4px 26px"></div>
+      <label class="opt"><input type="checkbox" id="beep"> 每数一下响一声</label>
+      <div class="hint">漏数 → 往左调（更灵敏）；没跳也在加 → 往右调。<br>刚学跳、一下一下断开跳时，关掉「防说话」。<br>
+        电脑放在离孩子 1～3 米的地方，硬地面效果最好。</div>
+    </div>
+    <div class="card">
+      <h2>速度曲线（每 5 秒）</h2>
+      <canvas class="chart" id="chart"></canvas>
+      <div class="hint" id="chartHint">开始跳之后这里显示速度变化</div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:14px">
+    <h2 style="display:flex;justify-content:space-between">记录
+      <button class="link" id="clearHist">清空记录</button></h2>
+    <table><thead><tr><th>时间</th><th>模式</th><th class="n">次数</th><th class="n">用时</th><th class="n">平均 次/分</th></tr></thead>
+      <tbody id="hist"></tbody></table>
+  </div>
+
+  <div class="card" style="margin-top:14px">
+    <h2>用录音测试</h2>
+    <input type="file" id="file" accept="audio/*">
+    <div class="hint" id="fileOut" style="margin-top:8px">选一个录音文件，用同样的方法数一遍（不需要麦克风）。</div>
+  </div>
+</div>
+
+<!-- 检测核心：页面和 AudioWorklet 共用同一份代码 -->
+<script id="core" type="text/plain">
+class JumpDetector {
+  constructor(sr, opts = {}) {
+    this.sr = sr;
+    this.thr = opts.thr ?? 14;                 // 比背景高多少 dB 算候选
+    this.antiSpeech = opts.antiSpeech ?? true; // 防说话：频谱 + 节奏
+    this.afterMax = opts.afterMax ?? 4;   // 150ms 内低频最高值 - 拍地峰值
+    this.decayMax = opts.decayMax ?? -4;  // 60~150ms 高频要比峰值至少低 4dB（短促）
+    this.lsusMax = opts.lsusMax ?? 1;     // 60~150ms 低频比起音时增强不超过 1dB（后面没跟元音）
+    this.frameLen = Math.round(sr * 0.005);    // 5ms 一帧
+    this.hpH = [0.5412, 1.3066].map(q => JumpDetector.bq(sr, 2000, q, 'hp'));  // 高频带 >2kHz
+    this.bpL = [JumpDetector.bq(sr, 100, 0.7071, 'hp'), JumpDetector.bq(sr, 1000, 0.7071, 'lp')]; // 低频带 100~1000Hz
+    this.accH = 0; this.accL = 0; this.n = 0; this.t = 0;
+    this.H = new Float32Array(64); this.L = new Float32Array(64);  // 最近 64 帧
+    this.hist = new Float32Array(600); this.hi = 0; this.hn = 0;   // 最近 3 秒，估背景
+    this.bg = -70; this.block = 0; this.queue = []; this.lastAcc = -1e9;
+    this.chain = []; this.period = 0;          // 节奏链
+  }
+  static bq(sr, f0, Q, type) {
+    const w = 2 * Math.PI * f0 / sr, c = Math.cos(w), a = Math.sin(w) / (2 * Q), a0 = 1 + a;
+    const b = type === 'hp' ? [(1 + c) / 2, -(1 + c), (1 + c) / 2] : [(1 - c) / 2, 1 - c, (1 - c) / 2];
+    return { b0: b[0] / a0, b1: b[1] / a0, b2: b[2] / a0, a1: -2 * c / a0, a2: (1 - a) / a0, x1: 0, x2: 0, y1: 0, y2: 0 };
+  }
+  static run(fs, v) {
+    for (const f of fs) {
+      const y = f.b0 * v + f.b1 * f.x1 + f.b2 * f.x2 - f.a1 * f.y1 - f.a2 * f.y2;
+      f.x2 = f.x1; f.x1 = v; f.y2 = f.y1; f.y1 = y; v = y;
+    }
+    return v;
+  }
+  h(k) { return this.H[(k + 6400) % 64]; }   // 第 k 帧（绝对帧号）
+  l(k) { return this.L[(k + 6400) % 64]; }
+  // 输入一段采样，返回 {hits:[时间秒], frames:[[时间,dB,门槛]]}
+  process(buf) {
+    const hits = [], frames = [];
+    for (let i = 0; i < buf.length; i++) {
+      const vh = JumpDetector.run(this.hpH, buf[i]), vl = JumpDetector.run(this.bpL, buf[i]);
+      this.accH += vh * vh; this.accL += vl * vl;
+      if (++this.n === this.frameLen) {
+        const k = this.t, db = 10 * Math.log10(this.accH / this.n + 1e-12);
+        this.H[k % 64] = db; this.L[k % 64] = 10 * Math.log10(this.accL / this.n + 1e-12);
+        this.accH = 0; this.accL = 0; this.n = 0;
+        this.hist[this.hi] = db; this.hi = (this.hi + 1) % this.hist.length;
+        if (this.hn < this.hist.length) this.hn++;
+        if (k % 10 === 0) this.updateBg();
+        const gate = this.bg + this.thr;
+        // 1) 候选：超过门槛
+        if (k >= this.block && this.hn > 40 && db > gate && db > -75) { this.queue.push(k); this.block = k + 6; }
+        // 2) 30 帧(150ms)后判定：起音够陡 + 不是低频为主 + 后面没有跟着元音
+        while (this.queue.length && k >= this.queue[0] + 30) {
+          const c = this.queue.shift();
+          let pk = c; for (let j = c; j < c + 4; j++) if (this.h(j) > this.h(pk)) pk = j;
+          let pre = Infinity; for (let j = c - 6; j < c - 1; j++) pre = Math.min(pre, this.h(j));
+          const rise = this.h(pk) - pre;
+          const mx = (f, a, b) => { let m = -Infinity; for (let j = a; j <= b; j++) m = Math.max(m, f.call(this, j)); return m; };
+          const after = mx(this.l, c, c + 30) - this.h(pk);              // 低频相对拍地声有多响
+          const decay = mx(this.h, c + 12, c + 30) - this.h(pk);         // 高频是否很快消失（短促）
+          const lsus = mx(this.l, c + 12, c + 30) - mx(this.l, c - 1, c + 5); // 低频后面是否变强（跟了元音）
+          this.lastFeat = [c * 0.005, rise, after, decay, lsus];
+          let why = '';
+          if (this.antiSpeech) {
+            if (rise < 8) why = '起音不够突然';
+            else if (decay > this.decayMax) why = '声音拖得长（像说话）';
+            else if (after > this.afterMax && lsus > this.lsusMax) why = '后面跟着元音（像说话）';
+          }
+          const ok = !why;
+          this.lastDiag = { t: c * 0.005, why, vals: [rise, decay, after, lsus].map(v => Math.round(v)) };
+          if (ok && c - this.lastAcc >= 36) {   // 两下至少隔 0.18 秒
+            this.lastAcc = c; for (const t of this.rhythm(c * 0.005)) hits.push(t);
+          }
+        }
+        frames.push([k * 0.005, db, gate]);
+        this.t++;
+      }
+    }
+    return { hits, frames };
+  }
+  // 节奏确认：连续 4 下间隔 0.22~1.2 秒且彼此接近，才开始计（一次补上这 4 下）；之后跟着速度变化续计，停顿超过 2.5 个周期才断
+  rhythm(t) {
+    if (!this.antiSpeech) return [t];
+    const NEED = 4, LO = 0.22, HI = 1.2, TOL = 0.35, ch = this.chain;
+    if (!ch.length) { ch.push(t); return []; }
+    const d = t - ch[ch.length - 1];
+    if (this.period) {
+      const p = this.period;
+      if (d < 0.55 * p) return [];                                   // 太近：当杂音忽略，不打断
+      const okK1 = d <= 1.6 * p;                                     // 正常一下（允许加速/减速）
+      const okK2 = !okK1 && d <= Math.min(2.5 * p, 1.5) && !this.skipped;  // 中间漏了一下
+      if (okK1 || okK2) {
+        ch.push(t); if (ch.length > 8) ch.shift();
+        this.skipped = okK2;
+        if (okK1) {   // 周期 = 最近 3 个正常间隔的中位数，变速两三下就跟上
+          this.ivs = (this.ivs || []).concat(d).slice(-3);
+          this.period = this.ivs.slice().sort((a, b) => a - b)[Math.floor(this.ivs.length / 2)];
+        }
+        return [t];
+      }
+      this.chain = [t]; this.period = 0; this.skipped = false; this.ivs = []; return [];  // 停了：重新确认
+    }
+    const ds = []; for (let j = 1; j < ch.length; j++) ds.push(ch[j] - ch[j - 1]); ds.push(d);
+    const med = ds.slice().sort((a, b) => a - b)[Math.floor(ds.length / 2)];
+    if (d >= LO && d <= HI && ds.every(x => Math.abs(x - med) <= TOL * med)) {
+      ch.push(t);
+      if (ch.length >= NEED) {
+        const iv = []; for (let j = 1; j < ch.length; j++) iv.push(ch[j] - ch[j - 1]);
+        this.period = iv.slice().sort((a, b) => a - b)[Math.floor(iv.length / 2)];
+        this.ivs = iv.slice(-3);
+        return ch.slice();
+      }
+      return [];
+    }
+    const last = ch[ch.length - 1];
+    this.chain = (d >= LO && d <= HI) ? [last, t] : [t];
+    return [];
+  }
+  updateBg() {   // 背景 = 最近 3 秒能量的 20% 分位
+    const a = Array.from(this.hist.subarray(0, this.hn)).sort((x, y) => x - y);
+    this.bg = a[Math.floor(a.length * 0.2)] ?? -70;
+  }
+}
+</script>
+
+<script>
+const coreSrc = document.getElementById('core').textContent;
+const JumpDetector = new Function(coreSrc + '; return JumpDetector;')();
+const $ = id => document.getElementById(id);
+
+const workletSrc = coreSrc + `
+class JumpProc extends AudioWorkletProcessor {
+  constructor(){ super(); this.d = new JumpDetector(sampleRate); this.buf = [];
+    this.port.onmessage = e => { if (e.data.thr != null) this.d.thr = e.data.thr;
+      if (e.data.anti != null) { this.d.antiSpeech = e.data.anti; this.d.chain = []; this.d.period = 0; } }; }
+  process(inputs){
+    const ch = inputs[0] && inputs[0][0];
+    if (ch) { const r = this.d.process(ch);
+      for (const t of r.hits) this.port.postMessage({hit:t});
+      if (this.d.lastDiag && this.d.lastDiag !== this.sent) { this.sent = this.d.lastDiag; this.port.postMessage({diag:this.sent}); }
+      for (const f of r.frames) this.buf.push(f);
+      if (this.buf.length >= 6) { this.port.postMessage({frames:this.buf}); this.buf = []; } }
+    return true;
+  }
+}
+registerProcessor('jump-proc', JumpProc);`;
+
+// ---------- 状态 ----------
+let ctx = null, node = null, stream = null, running = false, fallbackDet = null, keepSp = null;
+let modeSec = 0, count = 0, hits = [], startAt = 0, elapsedBefore = 0, tickTimer = null;
+let meterData = [];
+let wakeLock = null;
+
+const sens = $('sens');
+function showSens(){ $('sensVal').textContent = sens.value + ' dB'; }
+sens.value = localStorage.getItem('ts_sens') || 14; showSens();
+sens.oninput = () => { showSens(); localStorage.setItem('ts_sens', sens.value);
+  node && node.port.postMessage({thr:+sens.value});
+  if (fallbackDet) fallbackDet.thr = +sens.value; };
+
+document.querySelectorAll('#modes button').forEach(b => b.onclick = () => {
+  if (running) return;
+  document.querySelectorAll('#modes button').forEach(x => x.classList.toggle('on', x === b));
+  modeSec = +b.dataset.sec; reset();
+});
+
+function elapsed(){ return elapsedBefore + (running ? (performance.now() - startAt) / 1000 : 0); }
+function fmt(s){ s = Math.max(0, Math.floor(s)); return Math.floor(s/60) + ':' + String(s%60).padStart(2,'0'); }
+
+function render(){
+  const e = elapsed();
+  $('count').textContent = count;
+  $('time').textContent = modeSec ? fmt(Math.ceil(modeSec - e)) : fmt(e);
+  // 当前速度：最近 5 下的平均间隔
+  if (hits.length >= 3 && running && e - hits[hits.length-1] < 2) {
+    const k = Math.min(6, hits.length), dt = hits[hits.length-1] - hits[hits.length-k];
+    $('rate').textContent = Math.round((k-1) / dt * 60);
+  } else $('rate').textContent = '–';
+  $('avg').textContent = count >= 3 && e > 3 ? Math.round(count / e * 60) : '–';
+  drawChart();
+}
+
+async function start(){
+  try {
+    if (!ctx) {
+      const micId = localStorage.getItem('ts_mic') || '';
+      const want = {echoCancellation:false, noiseSuppression:false, autoGainControl:false};
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({audio: micId ? {...want, deviceId:{exact:micId}} : want});
+      } catch (e) {   // 选过的麦克风不在了(比如手机不在旁边)：退回系统默认
+        if (!micId) throw e;
+        localStorage.removeItem('ts_mic');
+        stream = await navigator.mediaDevices.getUserMedia({audio: want});
+      }
+      listMics();
+      ctx = new AudioContext();
+      const src = ctx.createMediaStreamSource(stream);
+      try {
+        const url = URL.createObjectURL(new Blob([workletSrc], {type:'application/javascript'}));
+        await ctx.audioWorklet.addModule(url);
+        node = new AudioWorkletNode(ctx, 'jump-proc');
+        node.port.postMessage({thr:+sens.value, anti:$('anti').checked});
+        node.port.onmessage = onMsg;
+        src.connect(node);
+      } catch (wErr) {
+        // 直接双击打开(file://)时 Chrome 不让加载 worklet：改在页面里处理
+        console.warn('worklet 不可用，改用 ScriptProcessor：', wErr);
+        node = null;
+        fallbackDet = new JumpDetector(ctx.sampleRate, {thr:+sens.value, antiSpeech:$('anti').checked});
+        const sp = ctx.createScriptProcessor(1024, 1, 1), mute = ctx.createGain();
+        mute.gain.value = 0;
+        sp.onaudioprocess = ev => {
+          const r = fallbackDet.process(ev.inputBuffer.getChannelData(0));
+          if (r.frames.length) onMsg({data:{frames:r.frames}});
+          r.hits.forEach(t => onMsg({data:{hit:t}}));
+          if (fallbackDet.lastDiag && fallbackDet.lastDiag !== keepSp._sent) { keepSp._sent = fallbackDet.lastDiag; onMsg({data:{diag:keepSp._sent}}); }
+        };
+        src.connect(sp); sp.connect(mute); mute.connect(ctx.destination);
+        keepSp = sp;
+      }
+    }
+    await ctx.resume();
+  } catch (err) {
+    if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+    if (ctx) { ctx.close(); ctx = null; node = null; fallbackDet = null; }
+    const sys = /system/i.test(err.message);
+    $('status').innerHTML = '<span class="err">打不开麦克风：' + err.message + '。' + (sys
+      ? '是 Mac 系统没允许浏览器用麦克风：系统设置 → 隐私与安全性 → 麦克风，打开 Chrome（或你用的浏览器）的开关，然后完全退出浏览器(⌘Q)再打开。'
+      : '请在地址栏左侧的权限图标里允许麦克风，或用 Chrome 打开 / 双击文件夹里的「启动.command」。') + '</span>';
+    return;
+  }
+  if (modeSec && elapsed() >= modeSec) reset();
+  running = true; startAt = performance.now();
+  $('startBtn').textContent = '暂停'; $('status').className = 'status';
+  $('status').textContent = '正在听…';
+  tickTimer = setInterval(tick, 100);
+  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
+}
+
+function pause(finished){
+  if (!running) return;
+  elapsedBefore = elapsed(); running = false;
+  clearInterval(tickTimer);
+  $('startBtn').textContent = finished ? '再来一次' : '继续';
+  if (finished) {
+    $('status').className = 'status done';
+    $('status').textContent = `时间到！${modeSec} 秒跳了 ${count} 下`;
+    save();
+  } else $('status').textContent = '已暂停';
+  wakeLock?.release?.(); wakeLock = null;
+  render();
+}
+
+function tick(){
+  if (modeSec && elapsed() >= modeSec) { elapsedBefore = modeSec; startAt = performance.now();
+    pause(true); ding(880, .35); return; }
+  render();
+}
+
+function reset(){
+  if (running) { elapsedBefore = elapsed(); running = false; clearInterval(tickTimer); }
+  if (!modeSec && count > 0 && elapsedBefore > 0) save();
+  count = 0; hits = []; elapsedBefore = 0;
+  $('startBtn').textContent = '开始'; $('status').className = 'status';
+  $('status').textContent = ctx ? '准备好了，点「开始」' : '点「开始」，允许使用麦克风';
+  render();
+}
+
+function onMsg(e){
+  const m = e.data;
+  if (m.frames) { meterData.push(...m.frames); if (meterData.length > 600) meterData.splice(0, meterData.length - 600); }
+  if (m.diag) {
+    const d = m.diag;
+    $('diag').textContent = (d.why ? '最近一个声音没计：' + d.why : '最近一个声音：像跳绳 ✓') +
+      `（起音${d.vals[0]} 衰减${d.vals[1]} 低频${d.vals[2]} 后续${d.vals[3]}）`;
+  }
+  if (m.hit != null && running) {
+    count++; hits.push(elapsed());
+    const el = $('count'); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 110);
+    if ($('beep').checked) ding(330, .05);
+    render();
+  }
+}
+
+// 低频短音，不会被 2kHz 高通当成跳绳声
+function ding(f, dur){
+  try { const c = ctx || new AudioContext(); const o = c.createOscillator(), g = c.createGain();
+    o.frequency.value = f; g.gain.setValueAtTime(.25, c.currentTime);
+    g.gain.exponentialRampToValueAtTime(.001, c.currentTime + dur);
+    o.connect(g).connect(c.destination); o.start(); o.stop(c.currentTime + dur); } catch {}
+}
+
+// ---------- 麦克风选择 ----------
+async function listMics(){
+  try {
+    const cur = stream?.getAudioTracks()[0]?.getSettings().deviceId || localStorage.getItem('ts_mic') || '';
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput' && d.deviceId !== 'default');
+    $('mic').innerHTML = '<option value="">系统默认</option>' + devs.map(d =>
+      `<option value="${d.deviceId}">${d.label || '麦克风'}</option>`).join('');
+    $('mic').value = localStorage.getItem('ts_mic') ? cur : '';
+    const label = stream?.getAudioTracks()[0]?.label;
+    if (label) $('mic').title = '正在使用：' + label;
+    $('micNow').textContent = label ? '正在使用：' + label : '';
+  } catch {}
+}
+$('mic').onchange = async () => {
+  localStorage.setItem('ts_mic', $('mic').value);
+  if (!ctx) return;
+  const wasRunning = running;
+  if (running) pause(false);
+  stream.getTracks().forEach(t => t.stop()); stream = null;
+  await ctx.close(); ctx = null; node = null; fallbackDet = null;
+  if (wasRunning) start(); else $('status').textContent = '已切换麦克风，点「开始」/「继续」生效';
+};
+navigator.mediaDevices?.addEventListener?.('devicechange', listMics);
+listMics();
+
+$('anti').checked = localStorage.getItem('ts_anti') !== '0';
+$('anti').onchange = () => { const v = $('anti').checked; localStorage.setItem('ts_anti', v ? '1' : '0');
+  node && node.port.postMessage({anti:v});
+  if (fallbackDet) { fallbackDet.antiSpeech = v; fallbackDet.chain = []; fallbackDet.period = 0; } };
+
+$('startBtn').onclick = () => running ? pause(false) : start();
+$('resetBtn').onclick = reset;
+document.addEventListener('keydown', e => { if (e.code === 'Space') { e.preventDefault(); $('startBtn').click(); } });
+
+// ---------- 画图 ----------
+function setupCanvas(c){ const r = c.getBoundingClientRect(), d = devicePixelRatio || 1;
+  if (c.width !== Math.round(r.width*d)) { c.width = Math.round(r.width*d); c.height = Math.round(r.height*d); }
+  const g = c.getContext('2d'); g.setTransform(d,0,0,d,0,0); return [g, r.width, r.height]; }
+
+function drawMeter(){
+  const [g, w, h] = setupCanvas($('meter'));
+  g.clearRect(0,0,w,h);
+  const lo = -90, hi = -10, y = v => h - (Math.min(hi, Math.max(lo, v)) - lo) / (hi - lo) * h;
+  const n = meterData.length, step = w / 600;
+  g.lineWidth = 1.5;
+  g.strokeStyle = '#b8bfcc'; g.beginPath();
+  meterData.forEach((f, i) => { const x = w - (n - i) * step; i ? g.lineTo(x, y(f[2])) : g.moveTo(x, y(f[2])); }); g.stroke();
+  g.strokeStyle = '#2f6fec'; g.beginPath();
+  meterData.forEach((f, i) => { const x = w - (n - i) * step; i ? g.lineTo(x, y(f[1])) : g.moveTo(x, y(f[1])); }); g.stroke();
+  requestAnimationFrame(drawMeter);
+}
+requestAnimationFrame(drawMeter);
+
+function bins(hs, total){
+  const nb = Math.max(1, Math.ceil(total / 5)), b = new Array(nb).fill(0);
+  hs.forEach(t => { const i = Math.min(nb-1, Math.floor(t/5)); b[i]++; });
+  return b.map(v => v * 12); // 5 秒内次数 ×12 = 次/分
+}
+function drawChart(){
+  const [g, w, h] = setupCanvas($('chart'));
+  g.clearRect(0,0,w,h);
+  const total = elapsed();
+  if (hits.length < 2) { $('chartHint').style.display = ''; return; }
+  $('chartHint').style.display = 'none';
+  const b = bins(hits, total), mx = Math.max(60, ...b) * 1.15, padL = 30, padB = 18;
+  g.fillStyle = '#6b7385'; g.font = '11px sans-serif';
+  [0, Math.round(mx/2/10)*10].forEach(v => { const yy = h - padB - v/mx*(h-padB); g.fillText(v, 0, yy+4);
+    g.strokeStyle = '#e3e6ec'; g.beginPath(); g.moveTo(padL, yy); g.lineTo(w, yy); g.stroke(); });
+  const bw = (w - padL) / b.length;
+  b.forEach((v, i) => { g.fillStyle = '#2f6fec';
+    const bh = v/mx*(h-padB); g.fillRect(padL + i*bw + 2, h - padB - bh, Math.max(2, bw-4), bh);
+    if (b.length <= 24 || i % 2 === 0) { g.fillStyle = '#6b7385'; g.fillText((i*5)+'s', padL + i*bw + 2, h-4); } });
+}
+
+// ---------- 记录 ----------
+function loadHist(){ try { return JSON.parse(localStorage.getItem('ts_hist') || '[]'); } catch { return []; } }
+function save(){
+  const e = elapsedBefore; if (count === 0) return;
+  const h = loadHist();
+  h.unshift({at: Date.now(), mode: modeSec ? modeSec + ' 秒' : '自由跳', count, sec: Math.round(e)});
+  localStorage.setItem('ts_hist', JSON.stringify(h.slice(0, 100))); showHist();
+}
+function showHist(){
+  const h = loadHist();
+  $('hist').innerHTML = h.length ? h.map(r => { const d = new Date(r.at);
+    return `<tr><td>${d.getMonth()+1}/${d.getDate()} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}</td>
+      <td>${r.mode}</td><td class="n"><b>${r.count}</b></td><td class="n">${fmt(r.sec)}</td>
+      <td class="n">${r.sec >= 3 ? Math.round(r.count / r.sec * 60) : '–'}</td></tr>`; }).join('')
+    : '<tr><td colspan="5" class="hint">还没有记录（限时模式跳完、或自由跳点清零时自动保存）</td></tr>';
+}
+$('clearHist').onclick = () => { if (confirm('清空全部记录？')) { localStorage.removeItem('ts_hist'); showHist(); } };
+showHist();
+
+// ---------- 录音测试 ----------
+$('file').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try {
+    const ac = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, 1, 48000);
+    const buf = await ac.decodeAudioData(await f.arrayBuffer());
+    const d = new JumpDetector(buf.sampleRate, {thr: +sens.value, antiSpeech: $('anti').checked});
+    const r = d.process(buf.getChannelData(0));
+    $('fileOut').innerHTML = `<b>${f.name}</b>：时长 ${buf.duration.toFixed(1)} 秒，数到 <b>${r.hits.length}</b> 下` +
+      (r.hits.length ? `<br>时间点(秒)：${r.hits.map(t => t.toFixed(2)).join('、')}` : '');
+  } catch (err) { $('fileOut').innerHTML = '<span class="err">读不了这个文件：' + err.message + '</span>'; }
+};
+
+render();
+
+// 离线缓存（只在 https 网址下启用；本地双击/localhost 不启用，方便调试）
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW 注册失败', e));
+}
+</script>
+</body>
+</html>
